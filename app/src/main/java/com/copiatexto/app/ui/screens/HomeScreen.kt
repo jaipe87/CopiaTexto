@@ -166,7 +166,7 @@ fun HomeScreen(
                         icon = Icons.Outlined.Screenshot,
                         step = "1",
                         title = "Toma una captura o abre una foto",
-                        desc = "En Galería de Samsung, Google Fotos, Mercado Libre o Falabella."
+                        desc = "En tu galería, tiendas en línea o cualquier otra app."
                     )
                     StepRow(
                         icon = Icons.Outlined.Share,

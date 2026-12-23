@@ -71,12 +71,12 @@ object TextSelectionEngine {
         ocr: OcrResult,
         point: PointF2D,
         preferredBlockIndex: Int?,
-        maxColumnJumpTolerancePx: Float = 36f
+        maxColumnJumpTolerancePx: Float = 56f
     ): Pair<OcrWord, Int>? {
         if (ocr.isEmpty) return null
 
         // Exact hit always wins (user deliberately moved onto a word)
-        val exactWord = ocr.allWords.firstOrNull { isPointInWord(it, point, margin = 4f) }
+        val exactWord = ocr.allWords.firstOrNull { isPointInWord(it, point, margin = 6f) }
         if (exactWord != null) {
             val charIdx = findCharIndexInWord(exactWord, point)
             return exactWord to charIdx
@@ -86,11 +86,11 @@ object TextSelectionEngine {
         val preferredBlock = preferredBlockIndex?.let { idx -> ocr.blocks.getOrNull(idx) }
         if (preferredBlock != null) {
             val blockLine = preferredBlock.lines
-                .filter { abs(point.y - it.bounds.centerY) <= max(it.bounds.height * 1.4f, 40f) }
+                .filter { abs(point.y - it.bounds.centerY) <= max(it.bounds.height * 1.6f, 52f) }
                 .minByOrNull { abs(point.y - it.bounds.centerY) }
 
-            if (blockLine != null && point.x >= preferredBlock.bounds.left - 80f &&
-                point.x <= preferredBlock.bounds.right + 80f
+            if (blockLine != null && point.x >= preferredBlock.bounds.left - 120f &&
+                point.x <= preferredBlock.bounds.right + 120f
             ) {
                 val word = blockLine.words.minByOrNull { distanceToRectX(point.x, it.bounds) }
                 if (word != null) {
@@ -100,7 +100,7 @@ object TextSelectionEngine {
             }
         }
 
-        // Fallback to any word within tight tolerance
+        // Fallback to any word within tolerance
         val fallback = findWordAt(ocr, point, maxTolerancePx = maxColumnJumpTolerancePx)
             ?: return null
         return fallback to findCharIndexInWord(fallback, point)

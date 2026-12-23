@@ -10,6 +10,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -60,6 +61,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -192,19 +194,30 @@ fun PhotoViewerScreen(
 
             if (bitmap != null && !bitmap.isRecycled) {
                 val imageBitmap = remember(bitmap) { bitmap.asImageBitmap() }
+                val latestTransform by rememberUpdatedState(transform)
+                val latestDraggingHandle by rememberUpdatedState(draggingHandleIsStart)
+                val latestIsCropMode by rememberUpdatedState(isCropModeActive)
+                val latestShowOverlay by rememberUpdatedState(showTextOverlay)
+                val latestSelectionMode by rememberUpdatedState(selectionMode)
+                val latestPage by rememberUpdatedState(page)
+                val latestOnLongPressAt by rememberUpdatedState(onLongPressAt)
+                val latestOnHandleDrag by rememberUpdatedState(onHandleDrag)
+                val latestOnClearSelection by rememberUpdatedState(onClearSelection)
+                val latestOnToggleBlock by rememberUpdatedState(onToggleBlock)
+                val latestOnToggleLine by rememberUpdatedState(onToggleLine)
 
                 // Base canvas: image + OCR overlays + selection highlights + handles + area box
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        // Multi-touch pinch-zoom & pan
+                        // Multi-touch pinch-zoom & pan (never interferes with handle dragging or long-press sweep)
                         .pointerInput(imageWidth, imageHeight, viewWidthPx, viewHeightPx) {
                             awaitEachGesture {
                                 awaitFirstDown(requireUnconsumed = false)
                                 do {
                                     val event = awaitPointerEvent()
                                     val pressedCount = event.changes.count { it.pressed }
-                                    if (pressedCount >= 2) {
+                                    if (pressedCount >= 2 && latestDraggingHandle == null) {
                                         isGesturingZoomOrPan = true
                                         val zoomChange = event.calculateZoom()
                                         val panChange = event.calculatePan()
@@ -218,63 +231,90 @@ fun PhotoViewerScreen(
                                         panY = candidate.y
                                         event.changes.forEach { it.consume() }
                                     } else if (pressedCount == 1 && zoom > 1.02f &&
-                                        draggingHandleIsStart == null &&
-                                        !isCropModeActive &&
-                                        !(showTextOverlay && selectionMode == SelectionMode.AREA)
+                                        latestDraggingHandle == null &&
+                                        !latestIsCropMode &&
+                                        !(latestShowOverlay && latestSelectionMode == SelectionMode.AREA)
                                     ) {
-                                        val panChange = event.calculatePan()
-                                        if (panChange != Offset.Zero) {
-                                            isGesturingZoomOrPan = true
-                                            val clamped = transform.clampPan(
-                                                panX + panChange.x,
-                                                panY + panChange.y
-                                            )
-                                            panX = clamped.x
-                                            panY = clamped.y
+                                        val anyConsumed = event.changes.any { it.isConsumed }
+                                        if (!anyConsumed) {
+                                            val panChange = event.calculatePan()
+                                            if (panChange != Offset.Zero) {
+                                                isGesturingZoomOrPan = true
+                                                val clamped = latestTransform.clampPan(
+                                                    panX + panChange.x,
+                                                    panY + panChange.y
+                                                )
+                                                panX = clamped.x
+                                                panY = clamped.y
+                                            }
                                         }
                                     }
                                 } while (event.changes.any { it.pressed })
                                 isGesturingZoomOrPan = false
                             }
                         }
-                        // Tap & long-press interactions
-                        .pointerInput(transform, showTextOverlay, selectionMode, isCropModeActive, page.ocrResult) {
+                        // Tap interaction (block/line toggle or dismiss selection)
+                        .pointerInput(Unit) {
                             detectTapGestures(
                                 onTap = { offset ->
-                                    val imgPt = transform.viewToImage(offset.x, offset.y)
-                                    val ocr = page.ocrResult
-                                    if (showTextOverlay && ocr != null) {
-                                        when (selectionMode) {
+                                    val imgPt = latestTransform.viewToImage(offset.x, offset.y)
+                                    val ocr = latestPage.ocrResult
+                                    if (latestShowOverlay && ocr != null) {
+                                        when (latestSelectionMode) {
                                             SelectionMode.BLOCK -> {
                                                 val block = TextSelectionEngine.findBlockAt(ocr, imgPt)
                                                 if (block != null) {
                                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                    onToggleBlock(block.blockIndex)
+                                                    latestOnToggleBlock(block.blockIndex)
                                                 } else {
-                                                    onClearSelection()
+                                                    latestOnClearSelection()
                                                 }
                                             }
                                             SelectionMode.LINE -> {
                                                 val line = TextSelectionEngine.findLineAt(ocr, imgPt)
                                                 if (line != null) {
                                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                    onToggleLine(line.key)
+                                                    latestOnToggleLine(line.key)
                                                 } else {
-                                                    onClearSelection()
+                                                    latestOnClearSelection()
                                                 }
                                             }
-                                            else -> onClearSelection()
+                                            else -> latestOnClearSelection()
                                         }
                                     } else {
-                                        onClearSelection()
+                                        latestOnClearSelection()
+                                    }
+                                }
+                            )
+                        }
+                        // Long-press AND sweep-drag to select a whole phrase in one fluid gesture
+                        .pointerInput(Unit) {
+                            detectDragGesturesAfterLongPress(
+                                onDragStart = { startOffset ->
+                                    if (!latestIsCropMode) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        val imgPt = latestTransform.viewToImage(startOffset.x, startOffset.y)
+                                        draggingHandleIsStart = false
+                                        magnifierFingerViewPos = startOffset
+                                        latestOnLongPressAt(imgPt)
                                     }
                                 },
-                                onLongPress = { offset ->
-                                    if (!isCropModeActive) {
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        val imgPt = transform.viewToImage(offset.x, offset.y)
-                                        onLongPressAt(imgPt)
+                                onDrag = { change, _ ->
+                                    if (!latestIsCropMode) {
+                                        change.consume()
+                                        val fingerPos = change.position
+                                        magnifierFingerViewPos = fingerPos
+                                        val imgPt = latestTransform.viewToImage(fingerPos.x, fingerPos.y)
+                                        latestOnHandleDrag(false, imgPt)
                                     }
+                                },
+                                onDragEnd = {
+                                    draggingHandleIsStart = null
+                                    magnifierFingerViewPos = null
+                                },
+                                onDragCancel = {
+                                    draggingHandleIsStart = null
+                                    magnifierFingerViewPos = null
                                 }
                             )
                         }
@@ -446,12 +486,11 @@ fun PhotoViewerScreen(
                                 magnifierFingerViewPos = Offset(startView.x, startView.y)
                             },
                             onDrag = { deltaView ->
-                                val currentAnchor = page.resolvedSelection?.startHandleAnchor
-                                    ?.let { transform.imageToView(it) } ?: startView
-                                val nextView = Offset(currentAnchor.x + deltaView.x, currentAnchor.y + deltaView.y)
+                                val prev = magnifierFingerViewPos ?: Offset(startView.x, startView.y)
+                                val nextView = Offset(prev.x + deltaView.x, prev.y + deltaView.y)
                                 magnifierFingerViewPos = nextView
-                                val imgPt = transform.viewToImage(nextView.x, nextView.y)
-                                onHandleDrag(true, imgPt)
+                                val imgPt = latestTransform.viewToImage(nextView.x, nextView.y)
+                                latestOnHandleDrag(true, imgPt)
                             },
                             onDragEnd = {
                                 draggingHandleIsStart = null
@@ -467,12 +506,11 @@ fun PhotoViewerScreen(
                                 magnifierFingerViewPos = Offset(endView.x, endView.y)
                             },
                             onDrag = { deltaView ->
-                                val currentAnchor = page.resolvedSelection?.endHandleAnchor
-                                    ?.let { transform.imageToView(it) } ?: endView
-                                val nextView = Offset(currentAnchor.x + deltaView.x, currentAnchor.y + deltaView.y)
+                                val prev = magnifierFingerViewPos ?: Offset(endView.x, endView.y)
+                                val nextView = Offset(prev.x + deltaView.x, prev.y + deltaView.y)
                                 magnifierFingerViewPos = nextView
-                                val imgPt = transform.viewToImage(nextView.x, nextView.y)
-                                onHandleDrag(false, imgPt)
+                                val imgPt = latestTransform.viewToImage(nextView.x, nextView.y)
+                                latestOnHandleDrag(false, imgPt)
                             },
                             onDragEnd = {
                                 draggingHandleIsStart = null
@@ -783,31 +821,39 @@ private fun SelectionHandle(
     onDragEnd: () -> Unit
 ) {
     val density = LocalDensity.current
-    val handleDiameterPx = with(density) { 26.dp.toPx() }
-    val offsetX = if (isStart) anchorView.x - handleDiameterPx else anchorView.x
-    val offsetY = anchorView.y - 4f
+    val touchSizeDp = 48.dp
+    val touchSizePx = with(density) { touchSizeDp.toPx() }
+    val offsetX = if (isStart) anchorView.x - touchSizePx + with(density) { 8.dp.toPx() } else anchorView.x - with(density) { 8.dp.toPx() }
+    val offsetY = anchorView.y - with(density) { 6.dp.toPx() }
+
+    val latestOnDragStart by rememberUpdatedState(onDragStart)
+    val latestOnDrag by rememberUpdatedState(onDrag)
+    val latestOnDragEnd by rememberUpdatedState(onDragEnd)
 
     Box(
         modifier = Modifier
             .offset { IntOffset(offsetX.roundToInt(), offsetY.roundToInt()) }
-            .size(34.dp)
+            .size(touchSizeDp)
             .pointerInput(isStart) {
                 detectDragGestures(
-                    onDragStart = { onDragStart() },
+                    onDragStart = { latestOnDragStart() },
                     onDrag = { change, dragAmount ->
                         change.consume()
-                        onDrag(dragAmount)
+                        latestOnDrag(dragAmount)
                     },
-                    onDragEnd = { onDragEnd() },
-                    onDragCancel = { onDragEnd() }
+                    onDragEnd = { latestOnDragEnd() },
+                    onDragCancel = { latestOnDragEnd() }
                 )
             },
         contentAlignment = if (isStart) Alignment.TopEnd else Alignment.TopStart
     ) {
         Box(
             modifier = Modifier
-                .size(18.dp)
-                .shadow(4.dp, CircleShape)
+                .padding(horizontal = 4.dp, vertical = 4.dp)
+                .size(22.dp)
+                .shadow(5.dp, CircleShape)
+                .background(Color.White, CircleShape)
+                .padding(2.5.dp)
                 .background(HandleColor, CircleShape)
         )
     }
