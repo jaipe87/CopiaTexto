@@ -51,11 +51,39 @@ class ProjectionService : Service() {
     private var mediaProjection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
     private var imageReader: ImageReader? = null
-    private var ignoredTransitionFrames = 0
+    private var receivedFrames = 0
+    private var latestCandidateBitmap: Bitmap? = null
+    private var lastCapturedWidth = 0
+    private var lastCapturedHeight = 0
+    private var lastCapturedDensity = 0
+
+    /**
+     * Finalizes capture using the latest valid frame if the shared app is static
+     * (Android 14+ "Compartir una app" often emits only a single frame when the UI isn't animating).
+     */
+    private val finalizeCandidateRunnable = Runnable {
+        if (frameCaptured.get() || cleanupDone.get()) return@Runnable
+        val candidate = latestCandidateBitmap ?: return@Runnable
+        latestCandidateBitmap = null
+        if (frameCaptured.compareAndSet(false, true)) {
+            PendingCaptureHolder.store(candidate)
+            postResultNotification()
+            cleanupAndStop()
+        } else if (!candidate.isRecycled) {
+            candidate.recycle()
+        }
+    }
 
     private val timeoutRunnable = Runnable {
         if (!frameCaptured.get()) {
-            postErrorNotification()
+            val candidate = latestCandidateBitmap
+            if (candidate != null && !candidate.isRecycled && frameCaptured.compareAndSet(false, true)) {
+                latestCandidateBitmap = null
+                PendingCaptureHolder.store(candidate)
+                postResultNotification()
+            } else {
+                postErrorNotification()
+            }
             cleanupAndStop()
         }
     }
@@ -116,9 +144,22 @@ class ProjectionService : Service() {
                 override fun onStop() {
                     cleanupAndStop()
                 }
+
+                override fun onCapturedContentResize(width: Int, height: Int) {
+                    if (cleanupDone.get() || frameCaptured.get()) return
+                    if (width > 0 && height > 0 &&
+                        (width != lastCapturedWidth || height != lastCapturedHeight)
+                    ) {
+                        recreateImageReader(width, height)
+                    }
+                }
             }, mainHandler)
 
             val (width, height, density) = readDisplaySizeAndDensity()
+            lastCapturedWidth = width
+            lastCapturedHeight = height
+            lastCapturedDensity = density
+
             val reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
             imageReader = reader
 
@@ -137,11 +178,31 @@ class ProjectionService : Service() {
                 mainHandler
             )
 
-            // 5-second hard timeout so the service never hangs
+            // 8-second hard timeout so the service never hangs
             mainHandler.postDelayed(timeoutRunnable, CAPTURE_TIMEOUT_MS)
         } catch (_: Exception) {
             postErrorNotification()
             cleanupAndStop()
+        }
+    }
+
+    private fun recreateImageReader(width: Int, height: Int) {
+        try {
+            val vd = virtualDisplay ?: return
+            val oldReader = imageReader
+            val newReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
+            newReader.setOnImageAvailableListener({ ir ->
+                handleImageAvailable(ir)
+            }, mainHandler)
+            vd.resize(width, height, lastCapturedDensity.coerceAtLeast(1))
+            vd.surface = newReader.surface
+            imageReader = newReader
+            lastCapturedWidth = width
+            lastCapturedHeight = height
+            oldReader?.setOnImageAvailableListener(null, null)
+            oldReader?.close()
+        } catch (_: Exception) {
+            // Keep existing reader if resize fails on a specific device ROM
         }
     }
 
@@ -155,21 +216,31 @@ class ProjectionService : Service() {
         } ?: return
 
         try {
-            // Discard initial transition frame(s) so we capture the store screen rather than fade animation
-            if (ignoredTransitionFrames < TRANSITION_FRAMES_TO_SKIP) {
-                ignoredTransitionFrames++
-                return
-            }
+            val bitmap = imageToBitmap(image) ?: return
+            receivedFrames++
 
-            if (frameCaptured.compareAndSet(false, true)) {
-                val bitmap = imageToBitmap(image)
-                if (bitmap != null) {
+            // Replace any earlier candidate (discarding transition frames when newer ones arrive)
+            latestCandidateBitmap?.let { prev ->
+                if (prev !== bitmap && !prev.isRecycled) {
+                    prev.recycle()
+                }
+            }
+            latestCandidateBitmap = bitmap
+
+            if (receivedFrames >= IMMEDIATE_FINALIZE_FRAME_COUNT) {
+                // Got a clean post-transition frame — finalize right away
+                mainHandler.removeCallbacks(finalizeCandidateRunnable)
+                if (frameCaptured.compareAndSet(false, true)) {
+                    latestCandidateBitmap = null
                     PendingCaptureHolder.store(bitmap)
                     postResultNotification()
-                } else {
-                    postErrorNotification()
+                    cleanupAndStop()
                 }
-                cleanupAndStop()
+            } else {
+                // Wait briefly in case a newer frame arrives (full-screen dialog fade);
+                // if sharing a static single app, finalize with this frame after 450ms.
+                mainHandler.removeCallbacks(finalizeCandidateRunnable)
+                mainHandler.postDelayed(finalizeCandidateRunnable, STATIC_FRAME_FINALIZE_DELAY_MS)
             }
         } finally {
             image.close()
@@ -177,22 +248,28 @@ class ProjectionService : Service() {
     }
 
     private fun imageToBitmap(image: Image): Bitmap? {
-        val plane = image.planes.firstOrNull() ?: return null
-        val buffer = plane.buffer
-        val pixelStride = plane.pixelStride
-        val rowStride = plane.rowStride
-        val rowPadding = rowStride - pixelStride * image.width
+        return try {
+            val plane = image.planes.firstOrNull() ?: return null
+            val buffer = plane.buffer
+            buffer.rewind()
+            val pixelStride = plane.pixelStride
+            val rowStride = plane.rowStride
+            if (pixelStride <= 0 || rowStride <= 0) return null
+            val rowPadding = (rowStride - pixelStride * image.width).coerceAtLeast(0)
 
-        val tempWidth = image.width + if (pixelStride > 0) rowPadding / pixelStride else 0
-        val tempBitmap = Bitmap.createBitmap(tempWidth, image.height, Bitmap.Config.ARGB_8888)
-        tempBitmap.copyPixelsFromBuffer(buffer)
+            val tempWidth = image.width + rowPadding / pixelStride
+            val tempBitmap = Bitmap.createBitmap(tempWidth, image.height, Bitmap.Config.ARGB_8888)
+            tempBitmap.copyPixelsFromBuffer(buffer)
 
-        return if (tempWidth != image.width) {
-            val cropped = Bitmap.createBitmap(tempBitmap, 0, 0, image.width, image.height)
-            tempBitmap.recycle()
-            cropped
-        } else {
-            tempBitmap
+            if (tempWidth != image.width) {
+                val cropped = Bitmap.createBitmap(tempBitmap, 0, 0, image.width, image.height)
+                tempBitmap.recycle()
+                cropped
+            } else {
+                tempBitmap
+            }
+        } catch (_: Exception) {
+            null
         }
     }
 
@@ -288,6 +365,14 @@ class ProjectionService : Service() {
     private fun cleanupAndStop() {
         if (!cleanupDone.compareAndSet(false, true)) return
         mainHandler.removeCallbacks(timeoutRunnable)
+        mainHandler.removeCallbacks(finalizeCandidateRunnable)
+
+        latestCandidateBitmap?.let {
+            if (!it.isRecycled) {
+                it.recycle()
+            }
+        }
+        latestCandidateBitmap = null
 
         try {
             imageReader?.setOnImageAvailableListener(null, null)
@@ -330,7 +415,8 @@ class ProjectionService : Service() {
         private const val NOTIFICATION_ID_RESULT = 1002
         private const val REQUEST_CODE_OPEN_RESULT = 402
         private const val CONSENT_DISMISS_DELAY_MS = 280L
-        private const val CAPTURE_TIMEOUT_MS = 5000L
-        private const val TRANSITION_FRAMES_TO_SKIP = 1
+        private const val STATIC_FRAME_FINALIZE_DELAY_MS = 450L
+        private const val CAPTURE_TIMEOUT_MS = 8000L
+        private const val IMMEDIATE_FINALIZE_FRAME_COUNT = 2
     }
 }
