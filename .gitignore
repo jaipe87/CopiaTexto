@@ -1,0 +1,25 @@
+# Android / Gradle build outputs
+*.iml
+.gradle/
+/local.properties
+/.idea/
+.DS_Store
+/build/
+/app/build/
+/captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.aab
+
+# Signing keys (NEVER commit to repository!)
+*.jks
+*.keystore
+keystore.properties
+signing.properties
+
+# OS / Editor
+Thumbs.db
+*.swp
+*.swo
+.kotlin/

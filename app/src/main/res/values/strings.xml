@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">CopiaTexto</string>
+    <string name="tile_label">Copiar pantalla</string>
+    <string name="notif_channel_capture_service">Servicio de captura puntual</string>
+    <string name="notif_channel_capture_result">Resultado de captura</string>
+    <string name="notif_service_title">Preparando captura de pantalla</string>
+    <string name="notif_service_text">Solo se tomará una imagen y la sesión se cerrará.</string>
+    <string name="notif_result_title">Captura lista</string>
+    <string name="notif_result_text">Toca «Seleccionar texto» para elegir y copiar.</string>
+    <string name="notif_action_select">Seleccionar texto</string>
+    <string name="notif_error_title">No se pudo leer esta pantalla</string>
+    <string name="notif_error_text">Vuelve a intentarlo o comparte una captura desde Galería.</string>
+</resources>

@@ -1,0 +1,45 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Rounded indigo background -->
+    <path
+        android:fillColor="#1A56DB"
+        android:pathData="M24,0 L84,0 Q108,0 108,24 L108,84 Q108,108 84,108 L24,108 Q0,108 0,84 L0,24 Q0,0 24,0 Z" />
+    <!-- Viewfinder corner brackets -->
+    <path
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="5"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M26,40 L26,28 Q26,24 30,24 L42,24" />
+    <path
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="5"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M66,24 L78,24 Q82,24 82,28 L82,40" />
+    <path
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="5"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M26,68 L26,80 Q26,84 30,84 L42,84" />
+    <path
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="5"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M66,84 L78,84 Q82,84 82,80 L82,68" />
+    <!-- Text highlight bars -->
+    <path
+        android:fillColor="#93C5FD"
+        android:pathData="M34,39 L74,39 Q77,39 77,42 L77,46 Q77,49 74,49 L34,49 Q31,49 31,46 L31,42 Q31,39 34,39 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M34,54 L66,54 Q68,54 68,56.5 L68,58.5 Q68,61 66,61 L34,61 Q32,61 32,58.5 L32,56.5 Q32,54 34,54 Z" />
+    <path
+        android:fillColor="#DBEAFE"
+        android:pathData="M34,66 L58,66 Q60,66 60,68.5 L60,70.5 Q60,73 58,73 L34,73 Q32,73 32,70.5 L32,68.5 Q32,66 34,66 Z" />
+</vector>
