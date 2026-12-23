@@ -787,6 +787,7 @@ class SelectionViewModel(application: Application) : AndroidViewModel(applicatio
                         it.copy(screen = AppScreen.HOME, activeBitmap = null, pages = emptyList())
                     }
                     PendingCaptureHolder.discard()
+                    imageSource.clearConvertedTempFiles()
                     true
                 }
             }
@@ -795,6 +796,7 @@ class SelectionViewModel(application: Application) : AndroidViewModel(applicatio
                     false
                 } else {
                     _uiState.update { it.copy(screen = AppScreen.HOME, activeBitmap = null, pages = emptyList()) }
+                    imageSource.clearConvertedTempFiles()
                     true
                 }
             }
@@ -822,6 +824,7 @@ class SelectionViewModel(application: Application) : AndroidViewModel(applicatio
     override fun onCleared() {
         cancelBackgroundWork()
         textRecognizer.close()
+        imageSource.clearConvertedTempFiles()
         super.onCleared()
     }
 }

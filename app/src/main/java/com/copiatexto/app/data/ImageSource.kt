@@ -6,15 +6,19 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
+import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.exifinterface.media.ExifInterface
 import com.copiatexto.app.model.Rect2D
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
+import java.util.UUID
 import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
@@ -24,13 +28,17 @@ data class LoadedImage(
     val bitmap: Bitmap,
     val originalWidth: Int,
     val originalHeight: Int,
-    val mimeType: String?
+    val mimeType: String?,
+    val convertedTempFile: File? = null
 )
 
 /**
  * Opens photos and screenshots via Android Photo Picker or shared content URIs.
- * - Reads dimensions before decoding to bound memory usage.
+ * - Automatically decodes and converts HEIC, HEIF, AVIF, WebP, BMP, GIF, and any other
+ *   format supported by Android's [ImageDecoder] into a compatible ARGB_8888 bitmap
+ *   (with a temporary JPEG cache copy when the source isn't already JPEG/PNG).
  * - Applies EXIF orientation once (including camera mirror/flip tags).
+ * - Reads dimensions before decoding to bound memory usage.
  * - Provides non-destructive rotate, crop, and contrast-enhancement helpers.
  */
 class ImageSource(private val context: Context) {
@@ -40,21 +48,114 @@ class ImageSource(private val context: Context) {
         maxDimensionPx: Int = DEFAULT_MAX_DECODE_DIM
     ): Result<LoadedImage> = withContext(Dispatchers.IO) {
         runCatching {
-            val mimeType = context.contentResolver.getType(uri)
+            val mimeType = resolveMimeType(uri)
+            val isAlreadyStandard = mimeType == "image/jpeg" || mimeType == "image/png"
 
-            // 1. Read bounds only first
+            // Primary path: Android ImageDecoder (API 29+) natively handles HEIC, HEIF,
+            // AVIF, WebP, JPEG, PNG, GIF, BMP and applies EXIF orientation automatically.
+            val decodedBitmap = decodeWithImageDecoder(uri, maxDimensionPx)
+                ?: decodeWithBitmapFactory(uri, maxDimensionPx)
+                ?: error("No se pudo abrir la imagen. Verifica que el archivo esté descargado en el teléfono.")
+
+            // Ensure mutable/software ARGB_8888 bitmap so ML Kit and Compose Canvas always work
+            val safeBitmap = if (decodedBitmap.config != Bitmap.Config.ARGB_8888) {
+                val copy = decodedBitmap.copy(Bitmap.Config.ARGB_8888, false)
+                decodedBitmap.recycle()
+                copy
+            } else {
+                decodedBitmap
+            }
+
+            // Convert non-JPEG/PNG sources (e.g. HEIC/HEIF from Samsung Galaxy or iPhone)
+            // into a temporary JPEG copy in app cache for reliable re-reads/crops during session.
+            val tempJpeg = if (!isAlreadyStandard) {
+                writeTempJpeg(safeBitmap)
+            } else {
+                null
+            }
+
+            LoadedImage(
+                bitmap = safeBitmap,
+                originalWidth = safeBitmap.width,
+                originalHeight = safeBitmap.height,
+                mimeType = if (tempJpeg != null) "image/jpeg" else mimeType,
+                convertedTempFile = tempJpeg
+            )
+        }
+    }
+
+    /**
+     * Deletes all temporary JPEG copies created from HEIC/HEIF/non-standard images.
+     */
+    fun clearConvertedTempFiles() {
+        try {
+            val dir = File(context.cacheDir, CONVERTED_CACHE_DIR)
+            if (dir.exists()) {
+                dir.deleteRecursively()
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun resolveMimeType(uri: Uri): String? {
+        val resolverType = context.contentResolver.getType(uri)?.lowercase()
+        if (!resolverType.isNullOrBlank() && resolverType != "application/octet-stream") {
+            return resolverType
+        }
+        val fileName = runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { cursor ->
+                    if (cursor.moveToFirst()) cursor.getString(0) else null
+                }
+        }.getOrNull() ?: uri.lastPathSegment.orEmpty()
+
+        val ext = fileName.substringAfterLast('.', "").lowercase()
+        return when (ext) {
+            "jpg", "jpeg" -> "image/jpeg"
+            "png" -> "image/png"
+            "heic" -> "image/heic"
+            "heif" -> "image/heif"
+            "avif" -> "image/avif"
+            "webp" -> "image/webp"
+            "bmp" -> "image/bmp"
+            "gif" -> "image/gif"
+            else -> resolverType
+        }
+    }
+
+    private fun decodeWithImageDecoder(uri: Uri, maxDimensionPx: Int): Bitmap? {
+        return try {
+            val source = ImageDecoder.createSource(context.contentResolver, uri)
+            ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                val width = info.size.width
+                val height = info.size.height
+                val maxSide = max(width, height)
+                if (maxSide > maxDimensionPx && maxSide > 0) {
+                    val scale = maxDimensionPx.toFloat() / maxSide.toFloat()
+                    val targetW = max(1, (width * scale).roundToInt())
+                    val targetH = max(1, (height * scale).roundToInt())
+                    decoder.setTargetSize(targetW, targetH)
+                }
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun decodeWithBitmapFactory(uri: Uri, maxDimensionPx: Int): Bitmap? {
+        return try {
             val boundsOptions = BitmapFactory.Options().apply {
                 inJustDecodeBounds = true
             }
             context.contentResolver.openInputStream(uri)?.use { stream ->
                 BitmapFactory.decodeStream(stream, null, boundsOptions)
-            } ?: error("No se pudo abrir la imagen. Comparte una copia JPEG o PNG.")
+            } ?: return null
 
             if (boundsOptions.outWidth <= 0 || boundsOptions.outHeight <= 0) {
-                error("Formato no compatible. Comparte una copia JPEG o PNG desde Galería.")
+                return null
             }
 
-            // 2. Compute power-of-two sample size to keep memory bounded
             val sampleSize = computeInSampleSize(
                 boundsOptions.outWidth,
                 boundsOptions.outHeight,
@@ -68,21 +169,29 @@ class ImageSource(private val context: Context) {
 
             val rawBitmap = context.contentResolver.openInputStream(uri)?.use { stream ->
                 BitmapFactory.decodeStream(stream, null, decodeOptions)
-            } ?: error("No se pudo decodificar la imagen. Si es HEIC o está en la nube, descárgala primero o comparte una copia JPEG.")
+            } ?: return null
 
-            // 3. Apply EXIF orientation once (including mirror/flip transforms)
             val orientation = readExifOrientation(uri)
             val orientedBitmap = applyExifOrientation(rawBitmap, orientation)
             if (orientedBitmap !== rawBitmap) {
                 rawBitmap.recycle()
             }
+            orientedBitmap
+        } catch (_: Exception) {
+            null
+        }
+    }
 
-            LoadedImage(
-                bitmap = orientedBitmap,
-                originalWidth = orientedBitmap.width,
-                originalHeight = orientedBitmap.height,
-                mimeType = mimeType
-            )
+    private fun writeTempJpeg(bitmap: Bitmap): File? {
+        return try {
+            val dir = File(context.cacheDir, CONVERTED_CACHE_DIR).apply { mkdirs() }
+            val file = File(dir, "converted_${UUID.randomUUID()}.jpg")
+            FileOutputStream(file).use { out ->
+                bitmap.compress(Bitmap.CompressFormat.JPEG, 92, out)
+            }
+            file
+        } catch (_: Exception) {
+            null
         }
     }
 
@@ -223,5 +332,6 @@ class ImageSource(private val context: Context) {
     companion object {
         const val DEFAULT_MAX_DECODE_DIM = 2560
         const val FULL_RES_CROP_MAX_DIM = 4096
+        private const val CONVERTED_CACHE_DIR = "converted_images"
     }
 }
